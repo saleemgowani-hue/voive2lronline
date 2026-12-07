@@ -1,0 +1,11 @@
+streamlit>=1.40
+google-genai
+anthropic
+openai
+reportlab
+pandas
+requests
+pymupdf
+# SaaS mode (SN Softech Solutions – Voice to LR subscriptions)
+psycopg[binary]>=3.2
+psycopg-pool>=3.2
