@@ -623,10 +623,30 @@ def make_pdf(d):
         if n <= 4:
             lines = simpleSplit(it["descr"], "Helvetica-Bold", 13, 405 * K)[:2] or [""]
         T(50, y, it["packages"], 13, "Helvetica-Bold", INK, "c", maxw=85)
-        T(104, y, it["packing"], 11.5, "Helvetica-Bold", INK, maxw=90)
+        # Method of Packing: chhota font nahi - bada font, zaroorat ho to 2-3 line mein
+        pk = re.sub(r"\s+", " ", str(it.get("packing") or "")).strip()
+        pk = re.sub(r"(\d)([A-Za-z])", r"\1 \2", pk)   # "7LOOSE" -> "7 LOOSE"
+        psz, maxl = (12.5, 3) if n <= 2 else (11, 2)
+        grp = [g_.strip(" ,") for g_ in re.split(r"\s*,\s*|\s+(?=\d)", pk) if g_.strip(" ,")]   # "7 LOOSE 1 WOODEN BOX" -> 7 LOOSE / 1 WOODEN BOX
+        p0 = psz
+        while psz > 10 and any(stringWidth(g_, "Helvetica-Bold", psz) > 92 * K for g_ in grp):
+            psz -= 0.5   # pehle koshish: har hissa ek line mein (jaise "1 WOODEN BOX")
+        if len(grp) > maxl or any(stringWidth(g_, "Helvetica-Bold", psz) > 92 * K for g_ in grp):
+            psz = p0
+            while True:
+                pls = [ln_ for g_ in grp for ln_ in simpleSplit(g_, "Helvetica-Bold", psz, 92 * K)]
+                if len(pls) <= maxl or psz <= 8.5:
+                    break
+                psz -= 0.5
+        else:
+            pls = grp
+        pls = pls[:maxl]
+        pstep = (psz + 2.5) / K
+        for k, ln in enumerate(pls):
+            T(103, y + k * pstep, ln, psz, "Helvetica-Bold", INK, maxw=92)
         for k, ln in enumerate(lines):
             T(212, y + k * 19, ln, 13 if n <= 6 else 11.5, "Helvetica-Bold", INK, maxw=405)
-        y += max(step, 19 * len(lines) + 8)
+        y += max(step, 19 * len(lines) + 8, pstep * len(pls) + 6)
     T(671, 668, wtxt(d, "weight"), 12, "Helvetica-Bold", INK, "c", maxw=86)
     T(765, 668, wtxt(d, "cweight"), 12, "Helvetica-Bold", INK, "c", maxw=86)
     T(718, 866, d["ftype"], 25, "Helvetica-Bold", INK, "c", maxw=170)   # TBB / To Pay / Paid: Weight ke dono column ke beech, sabse niche
@@ -839,12 +859,57 @@ def save_current(d, auto=False):
         ss["msg2"] = ("error", f"LR save nahi hua: {e}")
         return False
 
+def _auto_dl(data, fname, mime="application/pdf"):
+    """Save ke baad PDF apne aap download (browser mein)."""
+    import streamlit.components.v1 as components, time as _t
+    b64 = base64.b64encode(data).decode()
+    components.html(f"""<!-- {_t.time()} --><script>
+(function(){{ const s = atob("{b64}"); const a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
+let W = window; try {{ if (window.parent && window.parent.document) W = window.parent; }} catch (e) {{}}
+const l = W.document.createElement("a"); l.href = W.URL.createObjectURL(new W.Blob([a], {{type: "{mime}"}})); l.download = {json.dumps(fname)};
+l.style.display = "none"; W.document.body.appendChild(l); l.click(); setTimeout(() => l.remove(), 2000); }})();
+</script>""", height=0)
+
+def _defer_cb(key):
+    """Button ka kaam agle run mein (taaza details ke saath) - taaki aakhri bhara box bhi save/PDF mein aaye."""
+    st.session_state["_defer"] = key
+
+def _run_defer(key, cb, args=(), dl=None):
+    ss = st.session_state
+    if dl is not None and ss.get("_autodl") == key:
+        ss.pop("_autodl", None)
+        _auto_dl(dl[0], dl[1])
+        st.download_button("⬇️ PDF download na hui ho to yahan dabayein", dl[0], file_name=dl[1], mime="application/pdf",
+                           use_container_width=True, key="again_" + key)
+    if ss.get("_defer") != key:
+        return
+    ss.pop("_defer", None)
+    for m in ("msg2", "bmsg"):
+        ss.pop(m, None)
+    _before = {k: ss[k] for k in list(ss.keys()) if str(k).startswith(("msg", "bmsg"))}
+    g = globals()
+    _ob = g.get("open_bill_cb")
+    if _ob:   # bill page kholna agle run ki shuruaat mein (menu ban chuka hai)
+        g["open_bill_cb"] = lambda no, *a, **k: ss.__setitem__("_open_bill_next", no)
+    try:
+        r = cb(*args)
+    finally:
+        if _ob:
+            g["open_bill_cb"] = _ob
+    ok = r is True or (r is None and any(str(k).startswith(("msg", "bmsg")) and isinstance(v, (tuple, list)) and v and v[0] == "success"
+                                         and _before.get(k) is not v for k, v in ss.items()))
+    if dl is not None and ok:
+        ss["_autodl"] = key
+    st.rerun()
+
 def dl_cb(d, *wa):
     save_current(d, auto=True)
     if wa:
         wa_after_download(*wa)
 
 def edit_lr_cb(d):
+    for _pick_clear_ in ("consignor", "consignee", "frm", "to"):
+        st.session_state["pick_" + _pick_clear_] = None
     ss = st.session_state
     for k in KEYS:
         ss["f_" + k] = str(d.get(k, "") or "")
@@ -867,6 +932,8 @@ def edit_lr_cb(d):
     ss["page"] = "Naya LR"
 
 def reset_form():
+    for _pick_clear_ in ("consignor", "consignee", "frm", "to"):
+        st.session_state["pick_" + _pick_clear_] = None
     st.session_state["edit_lr"] = None
     st.session_state["n_items"] = 1
     for i in range(MAXI):
@@ -981,10 +1048,11 @@ def legacy_actions(d):
     if send:
         summary = f"{d['lr_no']} | {d['frm']} se {d['to']} | {d['consignor']}"[:200]
         caption = f"LR No: {d['lr_no']}\n{d['frm']} to {d['to']}\nConsignor: {d['consignor']}\nConsignee: {d['consignee']}\nTruck: {d['truck']}\nGoods: {d['packages']} {d['packing']} {d['descr']}"
-        b2.download_button("📄 PDF + WhatsApp", pdf, file_name=fname, mime="application/pdf", use_container_width=True,
-                           on_click=dl_cb, args=(d, pdf, fname, wa_to, caption, summary))
+        b2.button("📄 PDF + WhatsApp", use_container_width=True, key='dfr988', on_click=_defer_cb, args=('dfr988',))
+        _run_defer('dfr988', dl_cb, (d, pdf, fname, wa_to, caption, summary), dl=(pdf, fname))
     else:
-        b2.download_button("📄 PDF", pdf, file_name=fname, mime="application/pdf", use_container_width=True, on_click=dl_cb, args=(d,))
+        b2.button("📄 PDF", use_container_width=True, key='dfr991', on_click=_defer_cb, args=('dfr991',))
+        _run_defer('dfr991', dl_cb, (d,), dl=(pdf, fname))
         if not wa_ready():
             st.caption("WhatsApp par apne aap bhejne ke liye secrets mein WA_TOKEN aur WA_PHONE_ID daalein.")
     try:
@@ -1106,6 +1174,8 @@ init()
 st.title("🚚 Bolkar LR Bharein")
 st.caption(cfg("COMPANY_NAME"))
 MENU = ["Naya LR", "Saved LR", "Subscription", "Company Details"] if SAAS else ["Naya LR", "Saved LR", "Company Details"]
+if st.session_state.get("_open_bill_next"):
+    open_bill_cb(st.session_state.pop("_open_bill_next"))
 page = st.radio("Menu", MENU, horizontal=True, key="page", label_visibility="collapsed")
 
 if SAAS and page == "Naya LR" and SUB.get("blocked"):
@@ -1273,3 +1343,5 @@ if page == "Company Details":
         cc1.image(_lg, width=90, caption="Current logo")
     if _sg:
         cc2.image(_sg, width=140, caption="Current signature")
+
+st.session_state.pop("_defer", None)   # na chala ho to agli baar mat chalao
