@@ -609,8 +609,9 @@ def make_pdf(d):
             (747, 828, "Balance", f"{total - adv:g}" if (total or adv) else ""), (828, 880, "Total", f"{total:g}" if total else "")]
     for y1, y2, lab, val in rows:
         L(812, y2, 1122, y2) if y2 < 880 else None
-        T(820, (y1 + y2) / 2 + 5, lab, 10)
-        T(1074, (y1 + y2) / 2 + 6, val, 12, "Helvetica-Bold", INK, "r", maxw=130)
+        big = lab == "Total"   # Total wali line bada aur bold
+        T(818, (y1 + y2) / 2 + (9 if big else 5), lab, 22 if big else 10, "Helvetica-Bold" if big else "Helvetica")
+        T(1074, (y1 + y2) / 2 + (9 if big else 6), val, 22 if big else 12, "Helvetica-Bold", INK, "r", maxw=130)
     # body values (multiple items)
     items = d.get("items")
     if items is None:
