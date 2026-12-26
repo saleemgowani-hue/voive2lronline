@@ -1247,6 +1247,40 @@ if page == "Naya LR":
     st.button("➕ Naya LR (form saaf)", use_container_width=True, on_click=reset_form)
 
 
+
+def _lr_table(df):
+    """Saved LR list: line par click karke LR chunein. Chuni hui rows lautata hai."""
+    st.caption("👇 List mein kisi bhi LR ki line par click karein, neeche uske Edit / Bill / Print button aa jayenge.")
+    try:
+        ev = st.dataframe(df, use_container_width=True, hide_index=True, on_select="rerun",
+                          selection_mode="single-row", key="lr_table")
+        return list(ev.selection.rows) if ev is not None else []
+    except TypeError:   # bahut purana Streamlit
+        st.dataframe(df, use_container_width=True, hide_index=True)
+        return []
+
+
+def _lr_pick_ui(shown, sel):
+    """List click ya LR number se ek LR chunein; kuch na chuna ho to None."""
+    j1, _j2 = st.columns([3, 1])
+    jn = j1.text_input("Ya LR number likhein", key="lr_jump", placeholder="LR number").strip().upper()
+    if jn:
+        hit = [i for i, r in enumerate(shown) if str(r.get("lr_no", "")).strip().upper() == jn]
+        if hit:
+            pick = hit[0]
+        else:
+            j1.caption("Ye LR number list mein nahi mila.")
+            return None
+    elif sel and sel[0] < len(shown):
+        pick = sel[0]
+    else:
+        st.info("Upar list mein LR par click karein (ya LR number likhein).")
+        return None
+    r_ = shown[pick]
+    st.markdown(f"**Chuna gaya LR: {r_.get('lr_no', '')}** | {r_.get('date', '')} | {r_.get('consignor', '')} ➜ {r_.get('consignee', '')}")
+    return pick
+
+
 if page == "Saved LR":
     st.caption("Storage: " + ("SN Softech Solutions cloud (surakshit)" if SAAS else storage_mode()))
     try:
@@ -1271,27 +1305,26 @@ if page == "Saved LR":
                             "Advance": r["advance"], "Invoice": r["invoice"]} for r in shown])
         if SAAS:
             df.insert(1, "Status", ["Draft" if r["_status"] == "draft" else "Final" for r in shown])
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        _sel_rows = _lr_table(df)
         if shown and SAAS:
-            idx = st.selectbox("LR chunein", range(len(shown)), key="lr_pick",
-                               format_func=lambda i: f"{shown[i]['lr_no']} | {_dd(shown[i]['date'])} | {shown[i]['consignee']}"
-                                                     + (" | DRAFT" if shown[i]["_status"] == "draft" else ""))
-            sel = shown[idx]
-            if sel["_status"] == "final":
-                final_lr_downloads(sel, key="_saved")      # dekhna / print hamesha chalu
-            st.button("✏️ Edit karein" if sel["_status"] == "final" else "✏️ Draft kholein / Finalize karein",
-                      type="primary", use_container_width=True, on_click=edit_lr_cb, args=(sel,),
-                      disabled=bool(SUB.get("blocked")))
-            if SUB.get("blocked"):
-                st.caption("Limit poori / subscription khatam: purane LR sirf dekh, print aur export kar sakte hain. Renew ke baad edit.")
-            if "msg2" in st.session_state:
-                _k, _t = st.session_state.pop("msg2")
-                getattr(st, _k)(_t)
+            idx = _lr_pick_ui(shown, _sel_rows)
+            if idx is not None:
+                sel = shown[idx]
+                if sel["_status"] == "final":
+                    final_lr_downloads(sel, key="_saved")      # dekhna / print hamesha chalu
+                st.button("✏️ Edit karein" if sel["_status"] == "final" else "✏️ Draft kholein / Finalize karein",
+                          type="primary", use_container_width=True, on_click=edit_lr_cb, args=(sel,),
+                          disabled=bool(SUB.get("blocked")))
+                if SUB.get("blocked"):
+                    st.caption("Limit poori / subscription khatam: purane LR sirf dekh, print aur export kar sakte hain. Renew ke baad edit.")
+                if "msg2" in st.session_state:
+                    _k, _t = st.session_state.pop("msg2")
+                    getattr(st, _k)(_t)
         elif shown:
-            idx = st.selectbox("Edit karne ke liye LR chunein", range(len(shown)), key="lr_pick",
-                               format_func=lambda i: f"{shown[i]['lr_no']} | {_dd(shown[i]['date'])} | {shown[i]['consignee']}")
-            st.button("✏️ Ye LR edit karein / PDF dobara banayein", type="primary", use_container_width=True,
-                      on_click=edit_lr_cb, args=(shown[idx],))
+            idx = _lr_pick_ui(shown, _sel_rows)
+            if idx is not None:
+                st.button("✏️ Ye LR edit karein / PDF dobara banayein", type="primary", use_container_width=True,
+                          on_click=edit_lr_cb, args=(shown[idx],))
         else:
             st.warning("Koi LR nahi mila.")
         st.download_button("⬇️ Excel/CSV", df.to_csv(index=False).encode("utf-8-sig"), "lr_list.csv", "text/csv")
