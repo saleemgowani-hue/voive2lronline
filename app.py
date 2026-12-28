@@ -1126,6 +1126,22 @@ def saas_actions(d):
     elif not is_final:
         st.caption("PDF, WhatsApp aur QR, LR Finalize hone ke baad milenge. Draft LR quota mein count nahi hota.")
 
+# ---------- SOFTWARE_ACCESS (Secrets): "on" / "off" - poora software chalu ya band ----------
+def access_on():
+    """Secrets mein SOFTWARE_ACCESS na ho to chalu. off / false / no / 0 / band = band."""
+    v = next((v for k, v in S.items() if str(k).strip().upper() == "SOFTWARE_ACCESS"), "on")
+    return str(v).strip().lower() not in ("off", "false", "no", "0", "band", "stop", "disabled")
+
+def access_off_msg():
+    st.error("🔒 Software ka access abhi band hai.")
+    st.info(str(S.get("ACCESS_MESSAGE") or "Dobara chalu karwane ke liye SSG Softech Solution se sampark karein: 9993199719"))
+    st.caption("Aapka saara data surakshit hai.")
+
+if not SAAS and not access_on():
+    st.title("🚚 " + (cfg("COMPANY_NAME") or "Voice LR"))
+    access_off_msg()
+    st.stop()
+
 # ---------- SaaS: payment wapsi (Razorpay), login, SN Admin ----------
 if SAAS:
     if "razorpay_payment_link_id" in st.query_params:
@@ -1140,6 +1156,10 @@ if SAAS:
         st.stop()
     if _auth["kind"] == "admin":
         saas_ui.admin_panel(billing.AdminService(_admin_pool(), _auth["username"]), S, logout)
+        st.stop()
+    if not access_on():      # sab customers band; SN Admin ka login chalu rehta hai
+        access_off_msg()
+        st.button("🚪 Logout", on_click=logout)
         st.stop()
     TS = billing.TenantService(_app_pool(), _auth["tenant_id"], actor=_auth["username"])
     try:
