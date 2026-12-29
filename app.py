@@ -1192,7 +1192,7 @@ if SAAS:
 init()
 
 # ---------- UI ----------
-st.title("🚚 Bolkar LR Bharein")
+st.title("🎤 बोलकर या फॉर्म भरकर LR बनाएं")
 st.caption(cfg("COMPANY_NAME"))
 MENU = ["Naya LR", "Saved LR", "Subscription", "Company Details"] if SAAS else ["Naya LR", "Saved LR", "Company Details"]
 if st.session_state.get("_open_bill_next"):
