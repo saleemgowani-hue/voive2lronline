@@ -1552,6 +1552,230 @@ def A_regs(rows):
     by = {_norm_no(x["lr_no"]): x for x in lr_all()}
     return [{"e": (_reg_edit_cb, (dict(r),)), "d": ("reg", (r["idx"], str(r["lr_no"])))} if r.get("src") == "Form" else A_lr(by.get(_norm_no(r["lr_no"]))) for r in rows]
 
+# ===================== SAVED LR LIST: PDF + EXCEL =====================
+# table = {"title", "heads": [(naam, chaudai, kism)], "rows", "total"}
+# kism: t = likha hua, d = date, c = beech mein, n = ginti, r = rakam. total = True ho to n / r ka jod neeche.
+_XL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+def inr(x):
+    """Indian style: 1,23,456.00"""
+    v = round(float(x or 0) + 1e-9, 2)
+    neg = v < 0; v = abs(v)
+    whole, dec = f"{v:.2f}".split(".")
+    if len(whole) > 3:
+        head, tail = whole[:-3], whole[-3:]
+        head = ",".join([head[max(0, i - 2):i] for i in range(len(head), 0, -2)][::-1])
+        whole = head + "," + tail
+    return ("-" if neg else "") + whole + "." + dec
+
+def _rk_txt(v, k):
+    if v is None or v == "":
+        return ""
+    if isinstance(v, dt.date):
+        return v.strftime("%d-%m-%Y")
+    if k == "r" and isinstance(v, (int, float)):
+        return inr(v)
+    if k == "n" and isinstance(v, (int, float)):
+        return f"{v:,.3f}".rstrip("0").rstrip(".") if v % 1 else f"{int(v)}"
+    return re.sub(r"\s*\n\s*", ", ", str(v)).replace("→", "-").replace("₹", "Rs ").replace("–", "-").replace("\u200b", "").strip()
+
+def _rk_total(t):
+    out = []
+    for i, (_h, _w, k) in enumerate(t["heads"]):
+        vs = [r[i] for r in t["rows"] if isinstance(r[i], (int, float))]
+        out.append(round(sum(vs), 2) if k in "nr" and vs and _h not in t.get("nosum", ()) else "")
+    if out and out[0] == "":
+        out[0] = "TOTAL"
+    return out
+
+def _rk_head():
+    g = lambda k: str(cfg(k) or "").strip()
+    return g("COMPANY_NAME"), re.sub(r"\s*\n\s*", ", ", g("COMPANY_ADDRESS")), " | ".join(x for x in (f"GSTIN: {g('GSTIN')}" if g("GSTIN") else "", f"Mob: {g('MOBILES')}" if g("MOBILES") else "") if x)
+
+def _rk_uni(items):
+    """Hindi / Gujarati likhawat: har alag shabd-samuh ek chhote page par, font ek hi baar. items = [(html, chaudai, unchai)]"""
+    try:
+        import pymupdf as mu
+    except ImportError:
+        import fitz as mu
+    buf = io.BytesIO(); wr = mu.DocumentWriter(buf)
+    for h, w, ht in items:
+        rc = mu.Rect(0, 0, w, ht + 2); dev = wr.begin_page(rc); t = mu.Story(h, user_css="body{margin:0;padding:0}", em=8); t.place(mu.Rect(0, 2, w, ht + 2)); t.draw(dev); wr.end_page()
+    wr.close(); d = mu.open("pdf", buf.getvalue())
+    return mu, d
+
+@st.cache_data(ttl=900, max_entries=30, show_spinner=False)
+def _rk_pdf(head, title, sub, tables, metrics):
+    from html import escape
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    from reportlab.pdfgen import canvas
+    wide = max(sum(h[1] for h in t["heads"]) for t in tables) > 560
+    W, H = (842, 595) if wide else (595, 842)
+    M, SZ, LH = 24, 7.8, 10.2
+    buf = io.BytesIO(); C = canvas.Canvas(buf, pagesize=(W, H)); C.setTitle(title); S_ = {"y": 0.0, "n": 0}; late, wm, lm = [], {}, {}
+    DARK, SOFT, ZEB, LINE = (.17, .24, .36), (.88, .91, .95), (.97, .975, .985), (.72, .75, .8)
+    def lat(s):
+        if s not in lm:
+            lm[s] = all(ord(ch) < 256 for ch in s)
+        return lm[s]
+    def tw(s, sz, b):
+        k = (s, sz, b)
+        if k not in wm:
+            wm[k] = stringWidth(s, "Helvetica-Bold" if b else "Helvetica", sz) if lat(s) else len(s) * sz * .56
+        return wm[k]
+    def wrap(s, w, sz, b):
+        if not s or tw(s, sz, b) <= w:
+            return [s]
+        out, cur = [], ""
+        for word in s.split(" "):
+            if tw((cur + " " + word).strip(), sz, b) <= w:
+                cur = (cur + " " + word).strip(); continue
+            if cur:
+                out.append(cur)
+            while tw(word, sz, b) > w and len(word) > 1:      # lamba shabd tod do
+                k = len(word) - 1
+                while k > 1 and tw(word[:k], sz, b) > w:
+                    k -= 1
+                out.append(word[:k]); word = word[k:]
+            cur = word
+        return out + ([cur] if cur else [])
+    def put(x, y, w, lines, sz, b=False, al="l", col=(0, 0, 0)):
+        """y = pehli line ka upar"""
+        if all(map(lat, lines)):
+            C.setFillColorRGB(*col); C.setFont("Helvetica-Bold" if b else "Helvetica", sz)
+            for i, s in enumerate(lines):
+                k = tw(s, sz, b); C.drawString(x if al == "l" else x + (w - k) / 2 if al == "c" else x + w - k, H - (y + sz + i * sz * 1.3), s)
+        else:
+            late.append((S_["n"] - 1, x, y - 1, (f'<p style="margin:0;font-family:sans-serif;font-size:{sz}px;line-height:1.15;{"font-weight:bold;" if b else ""}text-align:{dict(l="left", c="center", r="right")[al]};color:rgb({",".join(str(int(v * 255)) for v in col)})">{escape(" ".join(lines))}</p>', round(w, 1), round(len(lines) * sz * 1.35 + 6, 1))))
+    def box(x, y, w, h, fill=None, line=LINE):
+        C.setStrokeColorRGB(*line); C.setLineWidth(.5)
+        if fill:
+            C.setFillColorRGB(*fill)
+        C.rect(x, H - y - h, w, h, stroke=1, fill=1 if fill else 0)
+    def close():
+        if S_["n"]:
+            put(M, H - 20, W - 2 * M, [f"Page {S_['n']}"], 7, al="r", col=(.4, .4, .4)); put(M, H - 20, W - 2 * M, [title], 7, col=(.4, .4, .4)); C.showPage()
+    def page():
+        close(); S_["n"] += 1; S_["y"] = 22
+    page()
+    put(M, S_["y"], W - 2 * M, [head[0].upper()], 17, True, "c", DARK); S_["y"] += 24
+    for s in head[1:]:
+        if s:
+            ls = wrap(s, W - 2 * M, 8, False); put(M, S_["y"], W - 2 * M, ls, 8, al="c"); S_["y"] += 11 * len(ls)
+    S_["y"] += 5; box(M, S_["y"], W - 2 * M, 21, DARK, DARK)
+    put(M + 7, S_["y"] + 4, (W - 2 * M) * .6, [title.upper()], 11, True, col=(1, 1, 1)); put(M + (W - 2 * M) * .5, S_["y"] + 5, (W - 2 * M) * .5 - 7, wrap(sub, (W - 2 * M) * .5 - 7, 9, True)[:1], 9, True, "r", (1, 1, 1)); S_["y"] += 27
+    if metrics:
+        w = (W - 2 * M) / len(metrics)
+        for i, (a, v) in enumerate(metrics):
+            box(M + i * w, S_["y"], w, 31, SOFT); put(M + i * w, S_["y"] + 4, w, [str(a)], 7.5, al="c"); put(M + i * w, S_["y"] + 14, w, [v if isinstance(v, str) else "Rs " + inr(v)], 11, True, "c", (.72, .1, .1) if not isinstance(v, str) and v < 0 else (0, 0, 0))
+        S_["y"] += 38
+    for t in tables:
+        hs = t["heads"]; k = (W - 2 * M) / sum(h[1] for h in hs); ws = [h[1] * k for h in hs]; sz = SZ if k >= .8 else max(5.8, SZ * k / .8); lh = sz * 1.31      # bahut column = chhote akshar
+        need = [tw("00-00-0000", sz, False) + 6.5 if h[2] == "d" else 0 for h in hs]; short = sum(max(0, n - w) for n, w in zip(need, ws)); free = sum(w for n, w, h in zip(need, ws, hs) if h[2] == "t") or 1      # date ek hi line mein
+        ws = [max(n, w) if n else w - short * w / free if h[2] == "t" else w for n, w, h in zip(need, ws, hs)]; al = [dict(r="r", n="r", d="c", c="c").get(h[2], "l") for h in hs]
+        def header():
+            ls = [wrap(h[0], w - 5, sz, True) for h, w in zip(hs, ws)]; hh = max(map(len, ls)) * lh + 6; x = M
+            for l_, w in zip(ls, ws):
+                box(x, S_["y"], w, hh, DARK); put(x + 2.5, S_["y"] + 2.5, w - 5, l_, sz, True, "c", (1, 1, 1)); x += w
+            S_["y"] += hh
+        if S_["y"] > H - 95:
+            page()
+        if t.get("title"):
+            put(M, S_["y"], W - 2 * M, [t["title"]], 10, True, col=DARK); S_["y"] += 16
+        header()
+        body = [(r, False) for r in t["rows"]] + ([(_rk_total(t), True)] if t.get("total") and t["rows"] else [])
+        if not t["rows"]:
+            put(M, S_["y"] + 5, W - 2 * M, ["Is samay mein koi entry nahi."], 8.5); S_["y"] += 20
+        for n, (r, tot) in enumerate(body):
+            ls = [wrap(_rk_txt(v, h[2]), w - 5, sz, tot) for v, h, w in zip(r, hs, ws)]; hh = max(max(map(len, ls)), 1) * lh + 4.5
+            if S_["y"] + hh > H - 30:
+                page(); header()
+            x = M
+            for i, (l_, w) in enumerate(zip(ls, ws)):
+                box(x, S_["y"], w, hh, SOFT if tot else ZEB if n % 2 else None)
+                put(x + 2.5, S_["y"] + 1.5, w - 5, l_, sz, tot, al[i], (.72, .1, .1) if hs[i][2] == "r" and isinstance(r[i], (int, float)) and r[i] < 0 else (0, 0, 0)); x += w
+            S_["y"] += hh
+        S_["y"] += 13
+    close(); C.save()
+    if not late:
+        return buf.getvalue()
+    uq = list(dict.fromkeys(x[3] for x in late)); mu, src = _rk_uni(uq); ix = {u: i for i, u in enumerate(uq)}; doc = mu.open("pdf", buf.getvalue())
+    for pn, x, y, it in late:
+        if ix[it] < src.page_count:
+            doc[pn].show_pdf_page(mu.Rect(x, y, x + it[1], y + it[2] + 2), src, ix[it])
+    try:
+        doc.subset_fonts()
+    except Exception:
+        pass
+    return doc.tobytes(garbage=3, deflate=True)
+
+@st.cache_data(ttl=900, max_entries=30, show_spinner=False)
+def _rk_xlsx(head, title, sub, tables, metrics):
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter as GL
+    s_ = Side(style="thin", color="B5BBC6"); bx = Border(left=s_, right=s_, top=s_, bottom=s_); F = lambda **k: Font(name="Arial", **k)
+    wb = Workbook(); wb.remove(wb.active); used = set()
+    def text(c, v):
+        c.value = v
+        if isinstance(v, str):
+            c.data_type = "s"      # naam formula na ban jaaye
+    for t in tables:
+        nm = re.sub(r"[\[\]:*?/\\']", " ", t.get("sheet") or t.get("title") or title)[:28].strip() or "Report"; b, i = nm, 2
+        while nm.lower() in used:
+            nm = f"{b[:25]} {i}"; i += 1
+        used.add(nm.lower()); ws = wb.create_sheet(nm); hs = t["heads"]; nc = max(len(hs), 2)
+        top = [(head[0].upper(), 15, True), (head[1], 9, False), (head[2], 9, False), (f"{title.upper()}   ({sub})" if sub else title.upper(), 11.5, True)] + ([(t["title"], 10.5, True)] if t.get("title") and t["title"].upper() != title.upper() else [])
+        for r, (v, sz, bold) in enumerate(top, 1):
+            ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=nc); c = ws.cell(r, 1); text(c, v); c.font = F(size=sz, bold=bold); c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            ws.row_dimensions[r].height = 24 if r == 1 else 17
+        r0 = len(top) + 1
+        for i, (h, w, _k) in enumerate(hs, 1):
+            c = ws.cell(r0, i); text(c, h); c.font = F(size=10, bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="2B3D5C"); c.border = bx; c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            ws.column_dimensions[GL(i)].width = max(9, w / 5.2)
+        ws.row_dimensions[r0].height = 30
+        n = r0
+        for row in t["rows"]:
+            n += 1
+            for i, v in enumerate(row, 1):
+                k = hs[i - 1][2]; c = ws.cell(n, i); text(c, None if v == "" else v); c.border = bx; c.font = F(size=10)
+                c.alignment = Alignment(vertical="center", wrap_text=k == "t", horizontal="center" if k in "cd" else "right" if k in "nr" else None)
+                c.number_format = {"r": "#,##0.00", "n": "#,##0.###", "d": "dd-mm-yyyy"}.get(k, "@")
+                if k == "n" and isinstance(v, (int, float)) and not v % 1:
+                    c.number_format = "#,##0"
+        if t.get("total") and t["rows"]:
+            for i, v in enumerate(_rk_total(t), 1):
+                c = ws.cell(n + 1, i); c.border = bx; c.font = F(size=10, bold=True); c.fill = PatternFill("solid", fgColor="E1E7F0")
+                if isinstance(v, (int, float)):
+                    c.value = f"=SUM({GL(i)}{r0 + 1}:{GL(i)}{n})"; c.number_format = "#,##0.00" if hs[i - 1][2] == "r" else "#,##0.###" if v % 1 else "#,##0"
+                elif v:
+                    text(c, v)
+        ws.freeze_panes = f"A{r0 + 1}"; ws.page_setup.paperSize = 9; ws.page_setup.orientation = "landscape" if len(hs) > 7 else "portrait"
+        ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0; ws.sheet_properties.pageSetUpPr.fitToPage = True; ws.print_title_rows = f"{r0}:{r0}"
+        if t["rows"]:
+            ws.auto_filter.ref = f"A{r0}:{GL(len(hs))}{n}"
+    buf = io.BytesIO(); wb.save(buf)
+    return buf.getvalue()
+
+def rk_buttons(title, sub, tables, metrics=(), key="rk", xl=True):
+    """PDF + Excel download button."""
+    fn = re.sub(r"[\s\\/:*?\"<>|&%#.,()=]+", "_", f"{title}_{sub}").strip("_")[:90]; cs = st.columns(2) if xl else [st]
+    a = (_rk_head(), title, sub, tables, tuple(metrics))
+    try:
+        cs[0].download_button("📄 PDF download karein", _rk_pdf(*a), file_name=fn + ".pdf", mime="application/pdf", type="primary", key=key + "_pdf", **_FULL)
+    except Exception as e:
+        cs[0].error(f"PDF nahi bani: {e}")
+    if xl:
+        cs[1].download_button("📥 Excel download karein", _rk_xlsx(*a), file_name=fn + ".xlsx", mime=_XL, key=key + "_xl", **_FULL)
+
+def rk_df_table(df, title="", total=True):
+    """DataFrame se report table: number wale khaane = rakam."""
+    hs = []
+    for c in df.columns:
+        num_ = pd.api.types.is_numeric_dtype(df[c]); ln = max([len(str(c))] + [min(len(_rk_txt(v, "r" if num_ else "t")), 34) for v in df[c]])
+        hs.append((str(c), max(38, ln * 4.6), ("n" if pd.api.types.is_integer_dtype(df[c]) else "r") if num_ else "t"))
+    return {"title": title, "nosum": ("Din",), "heads": hs, "rows": [[None if v is None or v != v else v.item() if hasattr(v, "item") else v for v in r] for r in df.itertuples(index=False)], "total": total and any(h[2] in "nr" for h in hs)}
+
 MENU = ["Naya LR", "Saved LR", "Subscription", "Company Details"] if SAAS else ["Naya LR", "Saved LR", "Company Details"]
 if st.session_state.get("_open_bill_next"):
     open_bill_cb(st.session_state.pop("_open_bill_next"))
@@ -1705,6 +1929,9 @@ if page == "Saved LR":
                 delete_ui("lr", shown[idx]["lr_no"], f"LR {shown[idx]['lr_no']}")
         else:
             st.warning("Koi LR nahi mila.")
+        st.markdown("**📑 LR Report**")
+        rk_buttons("LR Report", f"{len(shown)} LR", [{"title": "", "sheet": "LR list", "total": True, "heads": [("LR No", 52, "t"), ("Date", 54, "d"), ("Consignor", 130, "t"), ("Consignee", 130, "t"), ("From", 70, "t"), ("To", 70, "t"), ("Truck", 72, "t"), ("Weight", 52, "t"), ("Freight Rs", 66, "r"), ("Advance Rs", 62, "r")] + ([("Status", 44, "c")] if SAAS else []),
+                    "rows": [[str(r["lr_no"]), dt.date.fromisoformat(str(r["date"])[:10]) if re.fullmatch(r"\d{4}-\d\d-\d\d.*", str(r["date"])) else str(r["date"] or ""), r["consignor"], r["consignee"], r["frm"], r["to"], r["truck"], wtxt(r), num(r["freight"]), num(r["advance"])] + (["Draft" if r["_status"] == "draft" else "Final"] if SAAS else []) for r in shown]}] if shown else [rk_df_table(df)], (), "lrl")
         st.download_button("⬇️ Excel/CSV", df.to_csv(index=False).encode("utf-8-sig"), "lr_list.csv", "text/csv")
 
 if page == "Subscription":
